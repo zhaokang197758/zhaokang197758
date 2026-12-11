@@ -18,7 +18,7 @@ INDEX_NAME = {"000300": "沪深300", "000905": "中证500", "000906": "中证800
               "000852": "中证1000", "000985": "中证全指"}
 POOL = "index"       # index = 用上面的 INDEX | etf = 用下面的 ETF 池
 TOP_N = 5            # 建议建仓几只
-SHOW_N = 15          # 推送展示前几名
+SHOW_N = 8           # 表二对照展示几只
 MOM_WIN = 20         # 动量回看天数
 MAX_RET5 = 0.15      # 剔除 5 日涨幅超 15% 的过热股
 MAX_MOM = 0.60       # 剔除 20 日涨幅超 60% 的妖股（动量顶部的暴跌风险）
@@ -313,6 +313,27 @@ def rate(rank, total, mom, ret5, held=False):
     if ret5 > 6:
         return "继续持有" if held else "加速中，别追"   # 涨太快，没买的别追
     return "继续持有" if held else "买入"             # 趋势健康：手里的是拿住，空手的是建仓
+
+
+def why_not(r, total, chosen):
+    """给「动量排前面但今天不买」的票一个明确理由，避免用户以为系统漏了"""
+    if r["code"] in chosen:
+        return "备选，今天名额已满"
+    if r["mom"] < 0:
+        return "动量转负，趋势破了"
+    if r["ret5"] > 12:
+        return "5日涨过头，追高危险"
+    if r["ret5"] > 6:
+        return "涨太快，等回调"
+    if r["chg"] <= -3:
+        return "今日跌超3%，接刀"
+    if r["amt"] < MIN_AMT:
+        return "成交额不足2亿"
+    if r["mom"] > MAX_MOM * 100:
+        return "动量过热，暴跌风险"
+    if r["rank"] / total > 0.10:
+        return "动量排名已掉出前10%"
+    return "无（条件满足）"
 
 
 def backtest(rows, hold=20, rounds=6):
@@ -684,14 +705,11 @@ def main():
     if pick.empty:
         print("今日无合格标的（全部过热或流动性不足）")
     show = df.drop(columns=["_close", "_amt"])
-    # 保证推荐买入的标的都出现在表里（它们动量排名可能靠后，被 SHOW_N 截掉）
-    _pc = set(pick["code"]) if len(pick) else set()
-    _front = show[show["code"].isin(_pc)]
-    _rest = show[~show["code"].isin(_pc)].head(max(SHOW_N - len(_front), 0))
-    show = pd.concat([_front, _rest]).reset_index(drop=True)
-    print(show.head(SHOW_N).to_string(index=False))
+    # 真正要买的那批：名单、标题、表格三处都用它，保证数量与行数严格一一对应
+    n_pick = min(len(pick), max_buy) if max_buy else 0
+    buy = pick.head(n_pick).copy()
+    print(buy.drop(columns=["_close", "_amt"]).to_string(index=False) if len(buy) else "（今天不建仓）")
 
-    heldset = {h["code"] for h in holds}
     bt = backtest(rows)
 
     # ---- 组装推送 ----
@@ -727,11 +745,14 @@ def main():
     else:
         body.append("数据截至 %s · %d/%d 只取数成功\n"
                     % (stamp, total, len(items)))
+    # 盘中跑却只拿到昨天（或更早）的数据：说明实时源全挂了，这份表不能拿来下单
+    if latest.date() < NOW.date():
+        body.append("**⚠ 今天（%s）的行情没取到，下表是 %s 的收盘价，不要照着它下单。**\n"
+                    % (NOW.strftime("%m-%d"), latest.strftime("%m-%d")))
     if max_buy:
-        n_pick = min(len(pick), max_buy)
         if n_pick:
             body.append("**今天买这 %d 只：%s**\n"
-                        % (n_pick, "、".join(pick["name"].head(n_pick))))
+                        % (n_pick, "、".join(buy["name"])))
         else:
             body.append("**今天没有一只符合买入条件**（动量靠前的全在过热或短期破位区间），"
                         "不买就是对的。\n")
@@ -742,19 +763,36 @@ def main():
                 body.append("离收盘还有 **%d 分钟**，按现价挂单；表里的价是 %s 的，会变。\n"
                             % (mins, NOW.strftime("%H:%M")))
 
-    body += ["\n**今日目标组合**\n",
-             "| 评级 | 代码 | 名称 | 现价 | 20日动量 | 5日涨幅 | 均额亿 |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
-    for _, r in show.head(SHOW_N).iterrows():
-        is_held = r["code"] in heldset
-        g = rate(int(r["rank"]), total, r["mom"], r["ret5"], is_held)
-        if max_buy == 0 and not is_held:
-            g = "暂缓"      # 极弱市里不给「买入」字样，免得和头顶的「空仓观望」互相打架
-        mark = "**%s**" % g if g in ("买入", "卖出") else g
-        body.append("| %s | %s | %s | %s | %+.2f%% | %+.2f%% | %.2f |"
-                    % (mark, r["code"], r["name"], r["close"], r["mom"], r["ret5"], r["amt"]))
-    body.append("\n<sub>「观望」= 趋势已弱，没买的别追；「回避」= 趋势破了，不要碰；「加速中，别追」= 涨得太急，等回调；"
-                "「暂缓」= 今天整体不买</sub>")
+    # ---- 表一：今天真要买的。行数 == 头顶说的只数，一只不多一只不少 ----
+    if n_pick:
+        body += ["\n**表一 · 今天买这 %d 只**（就这些，表外的一只都别买）\n" % n_pick,
+                 "| 评级 | 代码 | 名称 | 现价 | 20日动量 | 5日涨幅 | 均额亿 |",
+                 "| --- | --- | --- | --- | --- | --- | --- |"]
+        for _, r in buy.iterrows():
+            body.append("| **买入** | %s | %s | %s | %+.2f%% | %+.2f%% | %.2f |"
+                        % (r["code"], r["name"], r["close"], r["mom"], r["ret5"], r["amt"]))
+        extra = pick.iloc[n_pick:]
+        if len(extra):
+            body.append("\n另有 %d 只也合格，但今天名额只到 %d 只，先不动：%s"
+                        % (len(extra), n_pick, "、".join(extra["name"])))
+    else:
+        body.append("\n**表一 · 今天不买**（没有一只同时满足全部条件）\n")
+
+    # ---- 表二：动量靠前但被刷掉的，逐只给理由 ----
+    chosen = set(pick["code"])          # 合格的全部（含名额已满的备选），用于解释
+    rest = df[~df["code"].isin(set(buy["code"]))].head(SHOW_N)
+    if len(rest):
+        body += ["\n**表二 · 动量靠前但今天不买**（看清为什么不是它们）\n",
+                 "| 名称 | 20日动量 | 5日涨幅 | 今日 | 不买原因 |",
+                 "| --- | --- | --- | --- | --- |"]
+        for _, r in rest.iterrows():
+            body.append("| %s | %+.2f%% | %+.2f%% | %+.2f%% | %s |"
+                        % (r["name"], r["mom"], r["ret5"], r["chg"],
+                           why_not(r, total, chosen)))
+        body.append("\n<sub>表二不是候选名单，是「为什么没选它」的对照；"
+                    "想买表二里的票，等于绕开系统，盈亏自己担。</sub>")
+    body.append("\n<sub>表一只列今天要下单的；表二按动量从高到低，"
+                "每只都写了不买的原因。</sub>")
 
     # ---- 策略自检：过去几期同样规则的实际收益 ----
     if bt:
@@ -780,11 +818,15 @@ def main():
                  "| 评级 | 名称 | 成本 | 现价 | 盈亏 | 20日动量 |",
                  "| --- | --- | --- | --- | --- | --- |"]
         tcost, tval = 0.0, 0.0
+        out_pool = []
         for h in holds:
             c = h["code"]
             hit = show[show["code"] == c]
             if hit.empty:
-                body.append("| **卖出** | %s | %s | — | — | — |"
+                # 池外的票（北交所、非成分股）系统根本没数据，只能标「池外」，
+                # 绝不能写成「卖出」——那会被当成清仓信号执行
+                out_pool.append(c)
+                body.append("| 池外 | %s | %s | — | — | — |"
                             % (c, ("%.2f" % h["cost"]) if h["cost"] > 0 else "—"))
                 continue
             r = hit.iloc[0]
@@ -803,6 +845,10 @@ def main():
         if tcost > 0:
             body.append("| | **合计** | **%.0f** | **%.0f** | **%+.1f%%** | |"
                         % (tcost, tval, (tval / tcost - 1) * 100))
+        if out_pool:
+            body.append("\n<sub>标记「池外」的 %s 不在中证800 样本里，系统没有它的行情，"
+                        "给不了买卖信号——需要你自己盯，或者换到池内的票。</sub>"
+                        % "、".join(out_pool))
 
     body += ["", "**卖出纪律（照做，不要临场判断）**",
              "1. 评级变「减仓」→ 卖一半",
@@ -817,11 +863,11 @@ def main():
 
     if max_buy == 0:
         title = "%s %s 空仓观望" % (NOW.strftime("%m-%d"), level)
-    elif len(pick) == 0:
+    elif n_pick == 0:
         title = "%s %s 无合格标的" % (NOW.strftime("%m-%d"), level)
     else:
-        title = "%s %s %d只 %s" % (NOW.strftime("%m-%d"), level, min(len(pick), max_buy),
-                                   "、".join(pick["name"].head(2)))
+        title = "%s %s %d只 %s" % (NOW.strftime("%m-%d"), level, n_pick,
+                                   "、".join(buy["name"].head(2)))
     ok = push(title, text)
     if not ok:
         sys.exit(1)
