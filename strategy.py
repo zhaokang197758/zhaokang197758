@@ -671,9 +671,14 @@ def main():
     df["rank"] = df.index + 1
     level, advice, max_buy = market_level(med)
 
-    # ---- 目标组合（过滤后取 TOP_N）----
+    # ---- 目标组合：只取评级为「买入」的 ----
+    # 与 rate() 同一套标准，避免出现「推荐买入」却标「观望 / 加速中，别追」的自相矛盾：
+    #   5 日涨幅 < -6%  → 短期破位（观望）
+    #   5 日涨幅 > 6%   → 涨太快（加速中，别追）
+    #   动量 <= 0       → 趋势已破（回避）
     cand = df.head(max(int(total * 0.1), TOP_N))
-    pick = cand[(cand["ret5"] <= MAX_RET5 * 100) & (cand["amt"] >= MIN_AMT)
+    pick = cand[(cand["ret5"] > -6) & (cand["ret5"] <= 6)
+                & (cand["mom"] > 0) & (cand["amt"] >= MIN_AMT)
                 & (cand["mom"] <= MAX_MOM * 100)].head(TOP_N)
     if pick.empty:
         print("今日无合格标的（全部过热或流动性不足）")
@@ -718,8 +723,12 @@ def main():
                     % (stamp, total, len(items)))
     if max_buy:
         n_pick = min(len(pick), max_buy)
-        body.append("**今天买这 %d 只：%s**\n"
-                    % (n_pick, "、".join(pick["name"].head(n_pick))))
+        if n_pick:
+            body.append("**今天买这 %d 只：%s**\n"
+                        % (n_pick, "、".join(pick["name"].head(n_pick))))
+        else:
+            body.append("**今天没有一只符合买入条件**（动量靠前的全在过热或短期破位区间），"
+                        "不买就是对的。\n")
         if intraday:
             mins = int((NOW.replace(hour=15, minute=0, second=0, microsecond=0)
                         - NOW).total_seconds() // 60)
@@ -802,6 +811,8 @@ def main():
 
     if max_buy == 0:
         title = "%s %s 空仓观望" % (NOW.strftime("%m-%d"), level)
+    elif len(pick) == 0:
+        title = "%s %s 无合格标的" % (NOW.strftime("%m-%d"), level)
     else:
         title = "%s %s %d只 %s" % (NOW.strftime("%m-%d"), level, min(len(pick), max_buy),
                                    "、".join(pick["name"].head(2)))
