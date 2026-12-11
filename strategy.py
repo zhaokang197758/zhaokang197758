@@ -678,11 +678,17 @@ def main():
     #   动量 <= 0       → 趋势已破（回避）
     cand = df.head(max(int(total * 0.1), TOP_N))
     pick = cand[(cand["ret5"] > -6) & (cand["ret5"] <= 6)
+                & (cand["chg"] > -3)      # 今日跌超 3% = 接下跌的刀，不买
                 & (cand["mom"] > 0) & (cand["amt"] >= MIN_AMT)
                 & (cand["mom"] <= MAX_MOM * 100)].head(TOP_N)
     if pick.empty:
         print("今日无合格标的（全部过热或流动性不足）")
     show = df.drop(columns=["_close", "_amt"])
+    # 保证推荐买入的标的都出现在表里（它们动量排名可能靠后，被 SHOW_N 截掉）
+    _pc = set(pick["code"]) if len(pick) else set()
+    _front = show[show["code"].isin(_pc)]
+    _rest = show[~show["code"].isin(_pc)].head(max(SHOW_N - len(_front), 0))
+    show = pd.concat([_front, _rest]).reset_index(drop=True)
     print(show.head(SHOW_N).to_string(index=False))
 
     heldset = {h["code"] for h in holds}
