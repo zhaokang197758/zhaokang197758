@@ -219,24 +219,30 @@ def parse_hold(txt):
 
 
 def read_hold():
-    """优先读本地 hold.txt（Actions checkout 后就在根目录），失败再走网络"""
+    """持仓以 GitHub 上的 hold.txt 为准。
+    定时任务是提前 2 小时唤醒的，本地文件是那时的快照——你在这两小时里改的持仓会读不到。
+    所以先拉远程（带时间戳绕开 CDN 缓存），拉不到才退回本地。"""
+    try:
+        repo = os.getenv("GITHUB_REPOSITORY", "zhaokang197758/zhaokang197758")
+        u = "https://raw.githubusercontent.com/%s/main/hold.txt?t=%d" % (repo, int(time.time()))
+        r = SESSION.get(u, timeout=10)
+        if r.status_code == 200:
+            out = parse_hold(r.text)
+            if out:
+                print("持仓读取：远程 hold.txt（%d 只）" % len(out))
+                return out
+    except Exception as e:
+        print("远程 hold.txt 读取失败，改用本地:", str(e)[:60])
     here = os.path.dirname(os.path.abspath(__file__))
     for path in ("hold.txt", os.path.join(here, "hold.txt")):
         if os.path.exists(path):
             try:
                 out = parse_hold(open(path, encoding="utf-8").read())
                 if out:
+                    print("持仓读取：本地 hold.txt（%d 只）" % len(out))
                     return out
             except Exception as e:
                 print("本地 hold.txt 解析失败:", str(e)[:60])
-    try:
-        repo = os.getenv("GITHUB_REPOSITORY", "zhaokang197758/zhaokang197758")
-        u = "https://raw.githubusercontent.com/%s/main/hold.txt" % repo
-        out = parse_hold(SESSION.get(u, timeout=10).text)
-        if out:
-            return out
-    except Exception as e:
-        print("hold.txt 读取失败（持仓诊断可能不准）:", str(e)[:80])
     return [{"code": str(c).strip()[:6], "cost": 0.0, "shares": 0}
             for c in HOLD if str(c).strip()]
 
