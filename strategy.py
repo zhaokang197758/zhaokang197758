@@ -602,6 +602,9 @@ def push(title, text):
     return False
 
 
+LATE_LIMIT = {"morning": 30 * 60, "close": 60 * 60}
+
+
 def wait_to_target():
     """定时器只负责把机器叫起来；准点由程序自己等。
     返回：实际等待的分钟数（0 = 没等）"""
@@ -613,6 +616,21 @@ def wait_to_target():
     tgt = NOW.replace(hour=hh, minute=mm, second=0, microsecond=0)
     gap = (tgt - NOW).total_seconds()
     if gap <= 20:
+        # 定时触发却已经过了目标时刻：GitHub 调度可能一拖好几个小时。
+        # 迟太多的信号已经失效——绝不能在 14:13 把「早盘要卖」推给你。
+        # 手动补跑（CRON 为空）不受限，由用户自己决定。
+        if CRON and -gap > LATE_LIMIT.get(MODE, 1800):
+            late = int(-gap // 60)
+            label = "早盘" if MODE == "morning" else "收盘"
+            msg = ("## 调度延迟，本次%s信号作废\n\n"
+                   "任务原定 **%s** 执行，GitHub 定时器拖到 **%s** 才叫醒，"
+                   "晚了 **%d 分钟**。\n\n"
+                   "已经过了有效窗口，硬跑会把过期价格当成现价，所以这次不发买卖信号。\n\n"
+                   "<sub>这不是策略判断，是调度器迟到。下一个时点会照常跑。</sub>"
+                   % (label, tgt.strftime("%H:%M"), NOW.strftime("%H:%M"), late))
+            print(msg)
+            push("%s %s 调度延迟作废" % (NOW.strftime("%m-%d"), label), msg)
+            sys.exit(0)
         return 0
     if gap > 18000:                     # 超过 5 小时不等，说明配错了，直接跑
         print("距目标 %02d:%02d 还有 %.0f 分钟，超过上限，直接执行" % (hh, mm, gap / 60))
