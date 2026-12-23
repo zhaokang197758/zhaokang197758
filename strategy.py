@@ -3,6 +3,7 @@
 
 import os
 import sys
+import base64
 import threading
 import time
 import statistics
@@ -62,6 +63,7 @@ else:
 # 程序 sleep 到目标时刻再开跑。这样延迟 59 分钟也照样 10:00 出结果。
 TARGET_HM = {"morning": (10, 0), "close": (14, 30)}
 WAIT = (os.getenv("WAIT") or "auto").strip().lower()
+FORCE = (os.getenv("FORCE") or "").strip().lower() in ("1", "true", "yes")
 KEY = (os.getenv("SERVERCHAN_SENDKEY") or "").strip()
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
@@ -582,6 +584,7 @@ def run_morning(holds):
     title = "%s 早盘 %s" % (NOW.strftime("%m-%d"), head)
     if not push(title, text):
         sys.exit(1)
+    mark_pushed("morning")
 
 
 def push(title, text):
@@ -600,6 +603,61 @@ def push(title, text):
             print("推送第 %d 次异常: %s" % (i + 1, str(e)[:80]))
         time.sleep(5)
     return False
+
+
+# ---- 同日同模式去重：多个触发源（cron / 手动）可能对同一个点各跑一次 ----
+GH_TOKEN = (os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN") or "").strip()
+GH_REPO = (os.getenv("GITHUB_REPOSITORY") or "zhaokang197758/zhaokang197758").strip()
+
+
+def _gh_state():
+    """读仓库里的 state.txt，返回 (文本, sha)；读不到返回 (None, None)"""
+    if not GH_TOKEN:
+        return None, None
+    u = "https://api.github.com/repos/%s/contents/state.txt" % GH_REPO
+    try:
+        r = SESSION.get(u, headers={"Authorization": "token " + GH_TOKEN,
+                                    "Accept": "application/vnd.github+json"}, timeout=15)
+        if r.status_code == 200:
+            j = r.json()
+            return base64.b64decode(j.get("content", "")).decode("utf-8"), j.get("sha")
+        if r.status_code == 404:
+            return "", None
+    except Exception as e:
+        print("state 读取失败:", str(e)[:60])
+    return None, None
+
+
+def already_pushed(mode):
+    txt, _ = _gh_state()
+    if txt is None:
+        return False
+    return ("%s,%s" % (NOW.strftime("%Y-%m-%d"), mode)) in txt
+
+
+def mark_pushed(mode):
+    if not GH_TOKEN:
+        return
+    txt, sha = _gh_state()
+    if txt is None:
+        return
+    line = "%s,%s" % (NOW.strftime("%Y-%m-%d"), mode)
+    if line in txt:
+        return
+    lines = [x for x in txt.strip().splitlines() if x.strip()][-10:]
+    lines.append(line)
+    body = {"message": "state: " + line, "branch": "main",
+            "content": base64.b64encode("\n".join(lines).encode("utf-8")).decode("utf-8")}
+    if sha:
+        body["sha"] = sha
+    try:
+        r = SESSION.put("https://api.github.com/repos/%s/contents/state.txt" % GH_REPO,
+                        headers={"Authorization": "token " + GH_TOKEN,
+                                 "Accept": "application/vnd.github+json"},
+                        json=body, timeout=15)
+        print("state 写入:", r.status_code)
+    except Exception as e:
+        print("state 写入失败:", str(e)[:60])
 
 
 LATE_LIMIT = {"morning": 30 * 60, "close": 60 * 60}
@@ -653,6 +711,9 @@ def wait_to_target():
 
 def main():
     wait_to_target()
+    if not FORCE and already_pushed(MODE):
+        print("今天 %s 已经推送过，本次跳过（避免重复）" % MODE)
+        return
     holds = read_hold()
     if MODE == "morning":
         run_morning(holds)
@@ -895,6 +956,7 @@ def main():
     ok = push(title, text)
     if not ok:
         sys.exit(1)
+    mark_pushed("close")
 
 
 main()

@@ -17,6 +17,13 @@ on:
         description: "auto=等到准点执行 / 0=立即执行（测试用）"
         required: false
         default: "auto"
+      force:
+        description: "true=忽略今日已推送记录强制重推"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write          # 写 state.txt 记录今日已推送，防重复
 
 concurrency:
   group: daily-signal      # 固定组：两个时点只能排队，不会同时扫 800 只
@@ -43,4 +50,6 @@ jobs:
           MODE: ${{ github.event.inputs.mode }}
           CRON: ${{ github.event.schedule }}
           WAIT: ${{ github.event.inputs.wait || 'auto' }}
+          FORCE: ${{ github.event.inputs.force }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python strategy.py
