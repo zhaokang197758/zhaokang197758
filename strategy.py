@@ -51,10 +51,14 @@ CRON = (os.getenv("CRON") or "").strip()
 _CP = CRON.split()
 if os.getenv("MODE"):
     MODE = os.getenv("MODE").strip()
-elif len(_CP) >= 2 and _CP[1] in ("0", "2"):
-    MODE = "morning"                    # UTC 00/02 点起跑 -> 北京 10:00 执行早盘
-elif len(_CP) >= 2 and _CP[1] in ("4", "6"):
-    MODE = "close"                      # UTC 04/06 点起跑 -> 北京 14:30 执行收盘
+elif len(_CP) >= 2 and _CP[1].isdigit():
+    _h = int(_CP[1])                    # UTC 小时
+    if _h in (22, 23, 0, 1, 2):         # 北京 06~10 点段唤醒 -> 早盘
+        MODE = "morning"
+    elif _h in (3, 4, 5, 6):            # 北京 11~14 点段唤醒 -> 收盘
+        MODE = "close"
+    else:
+        MODE = "morning" if NOW.hour < 12 else "close"
 else:
     MODE = "morning" if NOW.hour < 12 else "close"
 
