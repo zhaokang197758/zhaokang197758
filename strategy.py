@@ -66,8 +66,10 @@ else:
 # GitHub 自带 cron 实测会延迟 3-60 分钟，所以让它提前两小时把机器叫起来，
 # 程序 sleep 到目标时刻再开跑。这样延迟 59 分钟也照样 10:00 出结果。
 TARGET_HM = {"morning": (10, 0), "close": (14, 30)}
-WAIT = (os.getenv("WAIT") or "auto").strip().lower()
 FORCE = (os.getenv("FORCE") or "").strip().lower() in ("1", "true", "yes")
+WAIT = (os.getenv("WAIT") or "auto").strip().lower()
+if WAIT in ("0", "no", "false", "off") and not FORCE:
+    WAIT = "auto"          # 防误配：除了显式 FORCE=true 的测试，一律等到准点再跑
 KEY = (os.getenv("SERVERCHAN_SENDKEY") or "").strip()
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
@@ -696,7 +698,7 @@ def wait_to_target():
     tz = ZoneInfo("Asia/Shanghai")
     tgt = NOW.replace(hour=hh, minute=mm, second=0, microsecond=0)
     gap = (tgt - NOW).total_seconds()
-    if gap <= 20:
+    if gap <= 2:
         # 定时触发却已经过了目标时刻：GitHub 调度可能一拖好几个小时。
         # 迟太多的信号已经失效——绝不能在 14:13 把「早盘要卖」推给你。
         # 手动补跑（CRON 为空）不受限，由用户自己决定。
@@ -720,9 +722,9 @@ def wait_to_target():
     last = 0
     while True:
         remain = (tgt - datetime.now(tz)).total_seconds()
-        if remain <= 2:
+        if remain <= 0:
             break
-        time.sleep(min(max(remain - 1.5, 1), 120))
+        time.sleep(min(max(remain - 0.05, 0.02), 120))
         m = int(remain // 60)
         if m >= 1 and m % 10 == 0 and m != last:   # 每 10 分钟打一次心跳，防日志静默
             print("  ... 还有 %d 分钟" % m, flush=True)
