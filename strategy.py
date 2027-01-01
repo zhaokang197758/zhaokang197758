@@ -712,8 +712,7 @@ def wait_to_target():
                    "<sub>这不是策略判断，是调度器迟到。下一个时点会照常跑。</sub>"
                    % (label, tgt.strftime("%H:%M"), NOW.strftime("%H:%M"), late))
             print(msg)
-            push("%s %s 调度延迟作废" % (NOW.strftime("%m-%d"), label), msg)
-            sys.exit(0)
+            sys.exit(0)          # 迟到作废：静默退出，不再发「作废」推送刷屏
         return 0
     if gap > 18000:                     # 超过 5 小时不等，说明配错了，直接跑
         print("距目标 %02d:%02d 还有 %.0f 分钟，超过上限，直接执行" % (hh, mm, gap / 60))
