@@ -667,6 +667,25 @@ def mark_pushed(mode):
 LATE_LIMIT = {"morning": 30 * 60, "close": 60 * 60}
 
 
+def is_trading_day():
+    """今天是否开市：用上证指数实时快照的时间戳判断（节假日它会停在上一交易日）。
+    周末直接判休；9:25 前快照还没切到当天，不判、放行。"""
+    if NOW.weekday() >= 5:
+        return False, "周末"
+    if NOW.hour * 60 + NOW.minute < 9 * 60 + 25:
+        return True, ""
+    try:
+        r = SESSION.get("https://qt.gtimg.cn/q=sh000001", timeout=12)
+        f = r.content.decode("gbk", "ignore").split('="', 1)[1].split("~")
+        ts = (f[30] if len(f) > 30 else "").strip()
+        d = ts[:8]
+        if len(d) == 8 and d.isdigit():
+            return d == NOW.strftime("%Y%m%d"), d
+    except Exception as e:
+        print("交易日判断失败：", str(e)[:60])
+    return True, ""
+
+
 def wait_to_target():
     """定时器只负责把机器叫起来；准点由程序自己等。
     返回：实际等待的分钟数（0 = 没等）"""
@@ -715,6 +734,10 @@ def wait_to_target():
 
 def main():
     wait_to_target()
+    ok, d = is_trading_day()
+    if not ok:
+        print("今天 %s 休市（%s），不推送" % (NOW.strftime("%Y-%m-%d"), d or "非交易日"))
+        return
     if not FORCE and already_pushed(MODE):
         print("今天 %s 已经推送过，本次跳过（避免重复）" % MODE)
         return
